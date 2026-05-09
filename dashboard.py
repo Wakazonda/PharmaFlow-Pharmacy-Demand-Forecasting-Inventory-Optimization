@@ -44,7 +44,7 @@ st.title("PharmaTrack: Supply Chain & Safety System")
 
 # --- SIDEBAR NAVIGATION ---
 st.sidebar.header("Navigation")
-page = st.sidebar.selectbox("Go to:", ["Dashboard Overview", "Pharmacist POS", "Expiry Manager", "Safety Alerts", "Demand Forecasting", "Add New Batch"])
+page = st.sidebar.selectbox("Go to:", ["Dashboard Overview", "Pharmacist POS", "All Transactions", "Expiry Manager", "Safety Alerts", "Demand Forecasting", "Add New Batch", "Delete Batch"])
 
 # ====================================================
 # PAGE 1: DASHBOARD OVERVIEW (metrics)
@@ -163,6 +163,51 @@ elif page == "Pharmacist POS":
                     else:
                         st.error("Please enter Customer Phone Number.")
 
+# ====================================================
+# PAGE: ALL TRANSACTIONS
+# ====================================================
+elif page == "All Transactions":
+    st.header("📝 All Transactions")
+    
+    col_filter, col_metrics = st.columns([1, 2])
+    with col_filter:
+        time_filter = st.selectbox(
+            "Filter Time Period:",
+            ["1 Week", "1 Month", "3 Months", "6 Months", "1 Year", "All Time"]
+        )
+        
+        # Map choice to days
+        days_map = {
+            "1 Week": 7,
+            "1 Month": 30,
+            "3 Months": 90,
+            "6 Months": 180,
+            "1 Year": 365,
+            "All Time": None
+        }
+        selected_days = days_map[time_filter]
+        
+    with st.spinner("Fetching transactions..."):
+        df_transactions = pos_engine.get_filtered_transactions(days=selected_days)
+        
+    with col_metrics:
+        if not df_transactions.empty:
+            total_sales = len(df_transactions)
+            total_revenue = (df_transactions['Qty_Sold'] * df_transactions['Price_At_Sale']).sum()
+            st.markdown(f"**Total Transactions in Period:** {total_sales}")
+            st.markdown(f"**Total Revenue:** ₹{total_revenue:,.0f}")
+        else:
+            st.markdown("**No transactions found in this period.**")
+            
+    if not df_transactions.empty:
+        display_cols = ["Date", "Product", "Batch", "Qty_Sold", "Customer_Phone", "Price_At_Sale", "Total_Amount", "Transaction_ID"]
+        st.dataframe(df_transactions[display_cols], width='stretch')
+        
+        st.download_button(
+            "Download Transactions (CSV)",
+            df_transactions.to_csv(index=False),
+            "transactions.csv"
+        )
 
 # ====================================================
 # PAGE 3: EXPIRY MANAGER (Risk Report)
@@ -366,16 +411,15 @@ elif page == "Safety Alerts":
     if st.button("1. Trace Customers"):
         if batch_input:
             # VALIDATE BATCH EXISTS AND GET PRODUCT INFO
-            batch_record = inventory_engine.inventory_df[inventory_engine.inventory_df['Batch_ID'] == batch_input]
+            batch_exists = inventory_engine.check_batch_exists(batch_input)
             
-            if batch_record.empty:
+            if not batch_exists:
                 st.error(f"❌ Batch ID '{batch_input}' not found in the system!")
                 st.session_state['affected_customers'] = None
             else:
                 # Batch exists, proceed to find sales
-                sales_df = pos_engine.transactions_df
-                # Match against the new 'Batch' column (internal code)
-                affected = sales_df[sales_df['Batch'] == batch_input]
+                # Get all sales directly for this batch without the 200 limit
+                affected = pos_engine.get_transactions_by_batch(batch_input)
                 
                 if affected.empty:
                      st.info(f"✅ Batch {batch_input} exists, but no sales recorded for it yet.")
@@ -398,13 +442,40 @@ elif page == "Safety Alerts":
         
         st.warning(f"⚠️ Found {len(unique_customers)} unique affected customers!")
 
-        if st.button("2. Send SMS Alerts"):
+        st.markdown("---")
+        st.subheader("2. Select Alert Type")
+        col_recall, col_expiry = st.columns(2)
+        
+        with col_recall:
+            send_recall = st.button("🚨 Send Recall Alert", use_container_width=True)
+        with col_expiry:
+            send_expiry = st.button("⏰ Send Expiry Reminder", use_container_width=True)
+
+        if send_recall or send_expiry:
             st.subheader("📢 Message Log (Simulated)")
-            for phone in unique_customers:
-                st.code(
-                    f"📲 [SMS SENT] To {phone}: 'Urgent Safety Reminder: Your purchase of Batch {st.session_state['trace_batch_id']} is expiring/recalled. Please check.'")
             
-            st.success("All messages sent successfully!")
+            if send_recall:
+                msg = f"URGENT RECALL: Your purchase of Batch {st.session_state['trace_batch_id']} has been recalled for safety reasons. Please DO NOT use it and dispose of it properly."
+            else:
+                msg = f"Expiry Reminder: Your purchase of Batch {st.session_state['trace_batch_id']} is approaching its expiration date. Please check before use."
+                
+            successful_numbers = []
+            failed_numbers = []
+            
+            for phone in unique_customers:
+                # Simulate a failure condition (e.g., invalid phone number format)
+                if len(str(phone).strip()) < 10:
+                    failed_numbers.append(phone)
+                else:
+                    successful_numbers.append(phone)
+            
+            st.info(f"**Message Content:** '{msg}'")
+            st.success(f"✅ Messages successfully sent to {len(successful_numbers)} customers.")
+            
+            if failed_numbers:
+                st.error(f"❌ Failed to send messages to {len(failed_numbers)} numbers (Invalid Format):")
+                for failed_phone in failed_numbers:
+                    st.write(f"- `{failed_phone}`")
 
     st.markdown("---")
     
@@ -704,3 +775,25 @@ elif page == "Add New Batch":
                  st.info("No active batches in inventory.")
     else:
         st.info("Inventory is empty.")
+
+# ====================================================
+# PAGE 7: DELETE BATCH (Admin)
+# ====================================================
+elif page == "Delete Batch":
+    st.header("🗑️ Delete Batch")
+    
+    st.warning("Warning: Deleting a batch is a permanent action. If a batch has sales history, it will be archived (stock set to 0) instead of being deleted.")
+    
+    with st.form("delete_batch_form"):
+        batch_input = st.text_input("Enter Internal Batch Code to Delete (e.g., DOLO-202402-001):")
+        submitted = st.form_submit_button("Delete Batch", type="primary")
+        
+        if submitted:
+            if not batch_input:
+                st.error("Please enter a Batch Code.")
+            else:
+                result = inventory_engine.delete_batch(batch_input)
+                if "✅" in result or "⚠️" in result:
+                    st.success(result)
+                else:
+                    st.error(result)

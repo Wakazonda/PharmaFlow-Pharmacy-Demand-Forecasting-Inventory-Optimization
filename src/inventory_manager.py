@@ -161,9 +161,23 @@ class InventoryManager:
         try:
             import pandas as pd
             res = db.table("products").select("*").execute()
-            return pd.DataFrame(res.data)
+            df = pd.DataFrame(res.data)
+            if df.empty:
+                return pd.DataFrame(columns=["id", "name", "category", "base_price", "requires_prescription"])
+            return df
         except:
-            return pd.DataFrame() # Empty
+            import pandas as pd
+            return pd.DataFrame(columns=["id", "name", "category", "base_price", "requires_prescription"]) # Empty
+
+    def check_batch_exists(self, internal_batch_code):
+        """
+        Checks if a batch exists directly in the database without pagination limits.
+        """
+        try:
+            res = db.table("batches").select("id").eq("internal_batch_code", internal_batch_code).limit(1).execute()
+            return len(res.data) > 0
+        except:
+            return False
 
     @property
     def inventory_df(self):
@@ -171,23 +185,26 @@ class InventoryManager:
         # dashboard.py uses: inventory_engine.inventory_df
         try:
             import pandas as pd
-            res = db.table("batches").select("*").execute()
+            res = db.table("batches").select("*").limit(10000).execute()
             df = pd.DataFrame(res.data)
             # Rename columns to match old CSV format if needed by dashboard
             # Old: Batch_ID, Product_ID, Qty, Expiry_Date, Mfg_Date
             # New: internal_batch_code, product_id, quantity_remaining, expiry_date, manufacture_date
-            if not df.empty:
-                df = df.rename(columns={
-                    "internal_batch_code": "Batch_ID",
-                    "product_id": "Product_ID",
-                    "quantity_remaining": "Qty",
-                    "expiry_date": "Expiry_Date",
-                    "manufacture_date": "Mfg_Date"
-                })
-                df['Expiry_Date'] = pd.to_datetime(df['Expiry_Date'])
+            if df.empty:
+                return pd.DataFrame(columns=["Batch_ID", "Product_ID", "Qty", "Expiry_Date", "Mfg_Date"])
+
+            df = df.rename(columns={
+                "internal_batch_code": "Batch_ID",
+                "product_id": "Product_ID",
+                "quantity_remaining": "Qty",
+                "expiry_date": "Expiry_Date",
+                "manufacture_date": "Mfg_Date"
+            })
+            df['Expiry_Date'] = pd.to_datetime(df['Expiry_Date'])
             return df
         except:
-            return pd.DataFrame()
+            import pandas as pd
+            return pd.DataFrame(columns=["Batch_ID", "Product_ID", "Qty", "Expiry_Date", "Mfg_Date"])
 
     def add_batch(self, product_name, supplier_batch, expiry_date, quantity, mfg_date):
         """
@@ -247,9 +264,35 @@ class InventoryManager:
             
             db.table("batches").insert(data).execute()
             return f"✅ Batch Added! New Code: {internal_code}"
-            
         except Exception as e:
             return f"❌ Error adding batch: {e}"
+
+    def delete_batch(self, internal_batch_code):
+        """
+        Deletes a batch from the database based on its internal_batch_code.
+        If it has transactions linked to it, we'll try to just set its stock to 0 and archive it, 
+        or let the database throw an error depending on constraints.
+        """
+        try:
+            # First check if the batch exists
+            batch_res = db.table("batches").select("id").eq("internal_batch_code", internal_batch_code).execute()
+            if not batch_res.data:
+                return f"❌ Batch '{internal_batch_code}' not found."
+                
+            batch_uuid = batch_res.data[0]['id']
+            
+            # Check if there are transactions. If there are, delete might fail due to FK.
+            txn_res = db.table("transactions").select("id", count="exact").eq("batch_id", batch_uuid).execute()
+            if txn_res.count > 0:
+                # Better to set stock to 0 to keep transaction history intact
+                db.table("batches").update({"quantity_remaining": 0}).eq("id", batch_uuid).execute()
+                return f"⚠️ Batch '{internal_batch_code}' has sales history. Stock set to 0 (Archived) instead of full deletion."
+            
+            # Safe to delete
+            db.table("batches").delete().eq("id", batch_uuid).execute()
+            return f"✅ Batch '{internal_batch_code}' successfully deleted."
+        except Exception as e:
+            return f"❌ Error deleting batch: {e}"
 
 if __name__ == "__main__":
     im = InventoryManager() 

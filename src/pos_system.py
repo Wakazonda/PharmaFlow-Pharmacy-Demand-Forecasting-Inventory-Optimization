@@ -27,15 +27,16 @@ class POS_System:
         # 1. Resolve Batch UUID if needed
         # We need the UUID to insert into transactions and update batches
         try:
-            # Try to find batch by internal code
-            batch_res = db.table("batches").select("id, product_id, quantity_remaining").eq("internal_batch_code", batch_id).single().execute()
+            # Try to find batch by internal code (use limit(1) to avoid PGRST116 if duplicates exist)
+            batch_res = db.table("batches").select("id, product_id, quantity_remaining").eq("internal_batch_code", batch_id).limit(1).execute()
             if not batch_res.data:
                 print(f"❌ Error: Batch {batch_id} not found.")
                 return
 
-            batch_uuid = batch_res.data['id']
-            real_product_id = batch_res.data['product_id'] # Use the real product ID from batch
-            current_qty = batch_res.data['quantity_remaining']
+            batch_data = batch_res.data[0]
+            batch_uuid = batch_data['id']
+            real_product_id = batch_data['product_id'] # Use the real product ID from batch
+            current_qty = batch_data['quantity_remaining']
             
             if current_qty < qty:
                 print(f"❌ Error: Not enough stock. Has {current_qty}, trying to sell {qty}.")
@@ -115,6 +116,58 @@ class POS_System:
         except:
             return 0
 
+    def get_transactions_by_batch(self, batch_code):
+        """
+        Returns all transactions for a specific batch code as a pandas DataFrame.
+        """
+        import pandas as pd
+        try:
+            # 1. Get batch UUIDs (in case of duplicates)
+            batch_res = db.table("batches").select("id").eq("internal_batch_code", batch_code).execute()
+            if not batch_res.data:
+                return pd.DataFrame(columns=[
+                    "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                    "Customer_Phone", "Price_At_Sale", "Total_Amount"
+                ])
+                
+            batch_uuids = [b['id'] for b in batch_res.data]
+            
+            # 2. Fetch all transactions for these batch_uuids
+            res = db.table("transactions")\
+                .select("*, products(name)")\
+                .in_("batch_id", batch_uuids)\
+                .order("transaction_date", desc=True)\
+                .execute()
+                
+            data = []
+            for r in res.data:
+                prod_name = r['products']['name'] if r.get('products') else "Unknown"
+                
+                data.append({
+                    "Transaction_ID": r['id'],
+                    "Date": r['transaction_date'],
+                    "Product": prod_name,
+                    "Batch": batch_code,
+                    "Qty_Sold": r['quantity'],
+                    "Customer_Phone": r['customer_phone'],
+                    "Price_At_Sale": r['unit_price'],
+                    "Total_Amount": r['total_amount']
+                })
+
+            df = pd.DataFrame(data)
+            if df.empty:
+                return pd.DataFrame(columns=[
+                    "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                    "Customer_Phone", "Price_At_Sale", "Total_Amount"
+                ])
+            return df
+        except Exception as e:
+            print(f"Error fetching transactions for batch {batch_code}: {e}")
+            return pd.DataFrame(columns=[
+                "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                "Customer_Phone", "Price_At_Sale", "Total_Amount"
+            ])
+
     # Compatibility Property
     @property
     def transactions_df(self):
@@ -147,10 +200,67 @@ class POS_System:
                 })
 
             df = pd.DataFrame(data)
+            if df.empty:
+                return pd.DataFrame(columns=[
+                    "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                    "Customer_Phone", "Price_At_Sale", "Total_Amount"
+                ])
             return df
         except Exception as e:
+             import pandas as pd
              print(f"Error fetching transactions_df: {e}")
-             return pd.DataFrame()
+             return pd.DataFrame(columns=[
+                "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                "Customer_Phone", "Price_At_Sale", "Total_Amount"
+            ])
+
+    def get_filtered_transactions(self, days=None):
+        """
+        Returns transactions filtered by the last `days` days. 
+        If days is None, returns top 10000 transactions (effectively all recent ones).
+        """
+        try:
+            import pandas as pd
+            from datetime import datetime, timedelta
+            
+            query = db.table("transactions").select("*, products(name), batches(internal_batch_code)")
+            
+            if days is not None:
+                cutoff_date = (datetime.now() - timedelta(days=days)).isoformat()
+                query = query.gte("transaction_date", cutoff_date)
+                
+            res = query.order("transaction_date", desc=True).limit(10000).execute()
+            
+            data = []
+            for r in res.data:
+                prod_name = r['products']['name'] if r.get('products') else "Unknown"
+                batch_code = r['batches']['internal_batch_code'] if r.get('batches') else "None"
+                
+                data.append({
+                    "Transaction_ID": r['id'],
+                    "Date": r['transaction_date'],
+                    "Product": prod_name,
+                    "Batch": batch_code,
+                    "Qty_Sold": r['quantity'],
+                    "Customer_Phone": r['customer_phone'],
+                    "Price_At_Sale": r['unit_price'],
+                    "Total_Amount": r['total_amount']
+                })
+
+            df = pd.DataFrame(data)
+            if df.empty:
+                return pd.DataFrame(columns=[
+                    "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                    "Customer_Phone", "Price_At_Sale", "Total_Amount"
+                ])
+            return df
+        except Exception as e:
+            print(f"Error fetching filtered transactions: {e}")
+            import pandas as pd
+            return pd.DataFrame(columns=[
+                "Transaction_ID", "Date", "Product", "Batch", "Qty_Sold",
+                "Customer_Phone", "Price_At_Sale", "Total_Amount"
+            ])
 
 if __name__ == "__main__":
     pos = POS_System()

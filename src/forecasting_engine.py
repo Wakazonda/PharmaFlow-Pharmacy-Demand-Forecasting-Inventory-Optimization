@@ -65,7 +65,8 @@ class ForecastingEngine:
 
             df = pd.DataFrame(all_data)
             if not df.empty:
-                df['Date'] = pd.to_datetime(df['Date'])
+                # Handle mixed ISO8601 formats (some with microseconds, some without)
+                df['Date'] = pd.to_datetime(df['Date'], format='mixed', utc=True)
             return df
 
         except Exception as e:
@@ -100,6 +101,9 @@ class ForecastingEngine:
         Main function: Takes a product name, trains a custom model, and predicts future.
         """
         # 1. Filter Data for this specific medicine
+        if self.df.empty:
+            return None, "Not enough data (Empty database)", 0
+            
         prod_data = self.df[self.df['Product_Name'] == product_name].copy()
 
         if prod_data.empty:
@@ -108,6 +112,14 @@ class ForecastingEngine:
         # 2. Resample to Monthly Data (Standard for Inventory Planning)
         if 'Date' in prod_data.columns:
             monthly_sales = prod_data.set_index('Date').resample('MS')['Qty_Sold'].sum().to_frame()
+            
+            # --- HANDLE STORE CLOSURES (0 SALES) ---
+            # Replace empty months (0 sales) with the historical average of the medicine
+            # Calculate average only from months where there were actual sales
+            sales_greater_than_zero = monthly_sales[monthly_sales['Qty_Sold'] > 0]
+            if not sales_greater_than_zero.empty:
+                avg_monthly_sales = sales_greater_than_zero['Qty_Sold'].mean()
+                monthly_sales['Qty_Sold'] = monthly_sales['Qty_Sold'].replace(0, avg_monthly_sales)
         else:
              return None, "Date column missing", 0
 
