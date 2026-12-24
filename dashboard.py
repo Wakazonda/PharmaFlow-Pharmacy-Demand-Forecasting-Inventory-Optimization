@@ -135,7 +135,14 @@ elif page == "Pharmacist POS":
             rec = st.session_state['recommendation']
 
             st.success("✅ Stock Available!")
-            st.info(f"**Sell From Batch:** {rec['Sell_From_Batch']}")
+            allocations = rec.get('Batch_Allocations') or [
+                {"batch_code": rec['Sell_From_Batch'], "qty": st.session_state['qty'], "days_until_expiry": rec['Days_Until_Expiry']}
+            ]
+            if len(allocations) > 1:
+                batch_summary = ", ".join(f"{a['batch_code']} (x{a['qty']})" for a in allocations)
+                st.info(f"**Sell From Batches (FEFO):** {batch_summary}")
+            else:
+                st.info(f"**Sell From Batch:** {rec['Sell_From_Batch']}")
             st.warning(f"**Expiry Date:** in {rec['Days_Until_Expiry']} days")
 
             if "VERIFY" in rec['Compliance_Check']:
@@ -150,16 +157,26 @@ elif page == "Pharmacist POS":
 
                 if confirm:
                     if customer_phone:
-                        pos_engine.process_sale(
-                            customer_phone,
-                            product_id=999,  # Placeholder
-                            batch_id=rec['Sell_From_Batch'],
-                            qty=st.session_state['qty']
-                        )
-                        st.balloons()
-                        st.success(f"Sale Recorded! SMS Invoice sent to {customer_phone}")
-                        # Clear state
-                        del st.session_state['recommendation']
+                        if len(allocations) > 1:
+                            success, msg = pos_engine.process_multi_batch_sale(
+                                customer_phone,
+                                allocations,
+                            )
+                        else:
+                            success, msg = pos_engine.process_sale(
+                                customer_phone,
+                                product_id=999,  # Placeholder
+                                batch_id=rec['Sell_From_Batch'],
+                                qty=st.session_state['qty']
+                            )
+
+                        if success:
+                            st.balloons()
+                            st.success(f"Sale Recorded! {msg}. SMS Invoice sent to {customer_phone}")
+                            # Clear state
+                            del st.session_state['recommendation']
+                        else:
+                            st.error(f"❌ Sale Failed: {msg}")
                     else:
                         st.error("Please enter Customer Phone Number.")
 

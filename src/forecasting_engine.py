@@ -140,22 +140,40 @@ class ForecastingEngine:
         X = data_with_features[FEATURES]
         y = data_with_features[TARGET]
 
-        # 5. Train XGBoost Model (The Learning Phase)
+        # 5. Out-of-Sample Accuracy Check (Chronological Holdout Split)
+        if len(X) < 3:
+            return None, "Not enough feature rows after lag window", 0
+
+        test_size = max(1, int(len(X) * 0.2))
+        split_idx = len(X) - test_size
+        X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
+        y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
+
+        eval_model = xgb.XGBRegressor(
+            n_estimators=100,
+            learning_rate=0.05,
+            max_depth=5,
+            objective='reg:squarederror',
+            random_state=42
+        )
+        eval_model.fit(X_train, y_train)
+
+        test_predictions = eval_model.predict(X_test)
+        rmse = np.sqrt(mean_squared_error(y_test, test_predictions))
+        test_avg = y_test.mean()
+        avg_sales = y.mean()
+        # Convert out-of-sample Error to Accuracy % (100 - Error%)
+        accuracy_score = max(0.0, 100.0 * (1.0 - (rmse / test_avg))) if test_avg > 0 else 0.0
+
+        # 6. Train Final XGBoost Model on Full History for Future Forecasting
         model = xgb.XGBRegressor(
             n_estimators=100,  # Number of decision trees
             learning_rate=0.05,  # Learning speed (slower is often more accurate)
             max_depth=5,  # Depth of trees
-            objective='reg:squarederror'
+            objective='reg:squarederror',
+            random_state=42
         )
         model.fit(X, y)
-
-        # --- ACCURACY CHECK ---
-        # Test how well it learned the past
-        predictions = model.predict(X)
-        rmse = np.sqrt(mean_squared_error(y, predictions))
-        avg_sales = y.mean()
-        # Convert Error to Accuracy % (100 - Error%)
-        accuracy_score = max(0, 100 * (1 - (rmse / avg_sales)))
 
         # 6. Future Forecasting (Recursive Loop)
         # We predict Month 1, add it to history, then use it to predict Month 2...

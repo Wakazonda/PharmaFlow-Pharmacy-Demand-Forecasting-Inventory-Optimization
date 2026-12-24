@@ -15,32 +15,85 @@ class POS_System:
     # ==========================================
     # FEATURE 1: RECORD A NEW SALE
     # ==========================================
+    def _get_unit_price(self, product_id):
+        """
+        Resolves the unit price for a product from the products table,
+        falling back to the latest priced transaction or catalog defaults.
+        """
+        prod_name = None
+        try:
+            prod_res = db.table("products").select("*").eq("id", product_id).limit(1).execute()
+            if prod_res.data:
+                prod = prod_res.data[0]
+                prod_name = prod.get("name")
+                for col in ("base_price", "price", "unit_price"):
+                    val = prod.get(col)
+                    if val is not None and float(val) > 0:
+                        return float(val)
+        except Exception:
+            pass
+
+        try:
+            txn_res = (
+                db.table("transactions")
+                .select("unit_price")
+                .eq("product_id", product_id)
+                .gt("unit_price", 0)
+                .order("transaction_date", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if txn_res.data:
+                val = txn_res.data[0].get("unit_price")
+                if val is not None and float(val) > 0:
+                    return float(val)
+        except Exception:
+            pass
+
+        if prod_name:
+            try:
+                from generate_fake_data import DatasetGenerator
+                for item in DatasetGenerator.CATALOG:
+                    if item["name"].lower() == prod_name.lower():
+                        return float(item["price"])
+            except Exception:
+                pass
+
+        return 0.0
+
     def process_sale(self, customer_phone, product_id, batch_id, qty):
         """
         Records a sale in DB and updates inventory.
-        batch_id here is expected to be the internal_batch_code (string) from the UI recommendation,
-        OR the UUID if we pass that. 
-        InventoryManager returns 'Sell_From_Batch' (string) and 'Batch_UUID' (uuid).
-        The Dashboard currently passes the string code. We need to find the UUID.
+        Returns (success: bool, message: str).
         """
-        
-        # 1. Resolve Batch UUID if needed
-        # We need the UUID to insert into transactions and update batches
         try:
             # Try to find batch by internal code (use limit(1) to avoid PGRST116 if duplicates exist)
-            batch_res = db.table("batches").select("id, product_id, quantity_remaining").eq("internal_batch_code", batch_id).limit(1).execute()
+            batch_res = db.table("batches").select("id, product_id, quantity_remaining, expiry_date").eq("internal_batch_code", batch_id).limit(1).execute()
             if not batch_res.data:
-                print(f"❌ Error: Batch {batch_id} not found.")
-                return
+                msg = f"Batch {batch_id} not found."
+                print(f"❌ Error: {msg}")
+                return False, msg
 
             batch_data = batch_res.data[0]
             batch_uuid = batch_data['id']
             real_product_id = batch_data['product_id'] # Use the real product ID from batch
             current_qty = batch_data['quantity_remaining']
-            
+
+            expiry_str = batch_data.get('expiry_date')
+            if expiry_str:
+                exp_date = datetime.strptime(expiry_str[:10], "%Y-%m-%d").date()
+                if exp_date < datetime.now().date():
+                    msg = f"Batch {batch_id} has expired ({expiry_str[:10]})."
+                    print(f"❌ Error: {msg}")
+                    return False, msg
+
             if current_qty < qty:
-                print(f"❌ Error: Not enough stock. Has {current_qty}, trying to sell {qty}.")
-                return
+                msg = f"Not enough stock in batch {batch_id}. Has {current_qty}, trying to sell {qty}."
+                print(f"❌ Error: {msg}")
+                return False, msg
+
+            unit_price = self._get_unit_price(real_product_id)
+            total_amount = round(unit_price * qty, 2)
 
             # 2. Insert Transaction
             txn_data = {
@@ -50,8 +103,8 @@ class POS_System:
                 "transaction_type": "SALE",
                 "customer_phone": customer_phone,
                 "transaction_date": datetime.now().isoformat(),
-                "unit_price": 0, # Placeholder, in real app we'd fetch price from products
-                "total_amount": 0
+                "unit_price": unit_price,
+                "total_amount": total_amount,
             }
             db.table("transactions").insert(txn_data).execute()
 
@@ -59,10 +112,62 @@ class POS_System:
             new_qty = current_qty - qty
             db.table("batches").update({"quantity_remaining": new_qty}).eq("id", batch_uuid).execute()
 
-            print(f"💰 SALE COMPLETE: Sold {qty} of Batch {batch_id} to {customer_phone}")
+            msg = f"Sold {qty} of Batch {batch_id} to {customer_phone} (₹{total_amount:,.2f})"
+            print(f"💰 SALE COMPLETE: {msg}")
+            return True, msg
 
         except Exception as e:
-            print(f"❌ Transaction Failed: {e}")
+            msg = f"Transaction Failed: {e}"
+            print(f"❌ {msg}")
+            return False, msg
+
+    def process_multi_batch_sale(self, customer_phone, allocations):
+        """
+        Validates and records a sale split across multiple FEFO batches.
+        Returns (success: bool, message: str).
+        """
+        if not allocations:
+            return False, "No batch allocations provided."
+
+        today = datetime.now().date()
+        # Pre-validate all batches before mutating any inventory
+        for alloc in allocations:
+            batch_code = alloc["batch_code"]
+            req_qty = alloc["qty"]
+            try:
+                batch_res = (
+                    db.table("batches")
+                    .select("id, quantity_remaining, expiry_date")
+                    .eq("internal_batch_code", batch_code)
+                    .limit(1)
+                    .execute()
+                )
+            except Exception as e:
+                return False, f"Failed to verify batch {batch_code}: {e}"
+
+            if not batch_res.data:
+                return False, f"Batch {batch_code} not found."
+
+            b = batch_res.data[0]
+            exp_str = b.get("expiry_date")
+            if exp_str and datetime.strptime(exp_str[:10], "%Y-%m-%d").date() < today:
+                return False, f"Batch {batch_code} has expired ({exp_str[:10]})."
+            if b["quantity_remaining"] < req_qty:
+                return False, f"Not enough stock in batch {batch_code}. Has {b['quantity_remaining']}, requested {req_qty}."
+
+        completed = []
+        for alloc in allocations:
+            ok, msg = self.process_sale(
+                customer_phone=customer_phone,
+                product_id=None,
+                batch_id=alloc["batch_code"],
+                qty=alloc["qty"],
+            )
+            if not ok:
+                return False, msg
+            completed.append(f"{alloc['batch_code']} (x{alloc['qty']})")
+
+        return True, f"Sold across {len(completed)} batch(es): {', '.join(completed)}"
 
     # ==========================================
     # FEATURE 2: CUSTOMER SAFETY REMINDERS

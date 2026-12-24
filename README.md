@@ -1,6 +1,6 @@
-# PharmaTrack ERP
+# PharmaFlow: Pharmacy Demand Forecasting & Inventory Optimization
 
-PharmaTrack ERP is a comprehensive pharmacy management system designed to streamline day-to-day operations for modern pharmacies. It combines robust inventory tracking with intelligent demand forecasting and an intuitive Point of Sale (POS) interface.
+PharmaFlow is a comprehensive pharmacy management system designed to streamline day-to-day operations for modern pharmacies. It combines robust inventory tracking with intelligent demand forecasting and an intuitive Point of Sale (POS) interface.
 
 ## Key Features
 
@@ -39,8 +39,8 @@ PharmaTrack ERP is a comprehensive pharmacy management system designed to stream
 
 1.  **Clone the repository**:
     ```bash
-    git clone https://github.com/yourusername/PharmaTrack_ERP.git
-    cd PharmaTrack_ERP
+    git clone https://github.com/Wakazonda/PharmaFlow-Pharmacy-Demand-Forecasting-Inventory-Optimization.git
+    cd PharmaFlow-Pharmacy-Demand-Forecasting-Inventory-Optimization
     ```
 
 2.  **Create a virtual environment** (recommended):

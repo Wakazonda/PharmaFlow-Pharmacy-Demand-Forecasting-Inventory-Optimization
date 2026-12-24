@@ -151,6 +151,7 @@ class DatabaseSeeder:
                 "name": row['name'],
                 "category": row['category'],
                 "seasonal_tag": row['seasonal'],
+                "base_price": float(row['price']),
                 "requires_prescription": bool(row['requires_prescription'])
             })
             prod_map[row['id']] = {"id": new_id, "name": row['name']}

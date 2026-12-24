@@ -7,6 +7,7 @@ CREATE TABLE products (
     name TEXT NOT NULL,
     category TEXT, -- Added category to match CSV data (e.g. 'Fever', 'Antibiotic')
     seasonal_tag TEXT, -- 'Winter', 'Summer', 'Viral', 'None'
+    base_price NUMERIC(10, 2) DEFAULT 0,
     requires_prescription BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );

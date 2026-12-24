@@ -94,35 +94,59 @@ class InventoryManager:
 
         # --- B. INVENTORY LOOKUP & C. FEFO SORTING ---
         try:
-            # Get matching batches with stock > 0, ordered by expiry_date ASC
+            today = datetime.now().date()
+
+            # Get non-expired matching batches with stock > 0, ordered by expiry_date ASC
             response = db.table("batches")\
                 .select("*")\
                 .eq("product_id", p_id)\
                 .gt("quantity_remaining", 0)\
+                .gte("expiry_date", today.isoformat())\
                 .order("expiry_date", desc=False)\
                 .execute()
             
-            my_batches = response.data
+            my_batches = [
+                b for b in (response.data or [])
+                if b.get("quantity_remaining", 0) > 0
+                and datetime.strptime(b["expiry_date"][:10], "%Y-%m-%d").date() >= today
+            ]
+            my_batches.sort(key=lambda b: b["expiry_date"])
             
             if not my_batches:
-                return f"❌ OUT OF STOCK: We have no batches of '{real_product_name}'."
+                return f"❌ OUT OF STOCK: We have no non-expired batches of '{real_product_name}'."
 
-            # Check Total Quantity
+            # Check Total Quantity across non-expired batches
             total_stock = sum(b['quantity_remaining'] for b in my_batches)
             if total_stock < qty_needed:
-                 return f"❌ INSUFFICIENT STOCK: Requested {qty_needed}, but only {total_stock} available."
+                 return f"❌ INSUFFICIENT STOCK: Requested {qty_needed}, but only {total_stock} non-expired units available."
 
-            # Best batch is the first one (closest expiry) due to sorting
+            # Allocate across batches in FEFO order
+            remaining_needed = qty_needed
+            allocations = []
+            for batch in my_batches:
+                if remaining_needed <= 0:
+                    break
+                take_qty = min(remaining_needed, batch['quantity_remaining'])
+                exp_date = datetime.strptime(batch['expiry_date'][:10], "%Y-%m-%d").date()
+                allocations.append({
+                    "batch_code": batch['internal_batch_code'],
+                    "batch_uuid": batch['id'],
+                    "qty": take_qty,
+                    "days_until_expiry": (exp_date - today).days,
+                })
+                remaining_needed -= take_qty
+
+            # Best batch is the first one (closest non-expired expiry) due to sorting
             best_batch = my_batches[0]
-
-            days_until = (datetime.strptime(best_batch['expiry_date'], "%Y-%m-%d").date() - datetime.now().date()).days
+            days_until = allocations[0]["days_until_expiry"]
 
             recommendation = {
                 "Product": real_product_name,
                 "Sell_From_Batch": best_batch['internal_batch_code'],
                 "Batch_UUID": best_batch['id'], # Need UUID for transaction
                 "Days_Until_Expiry": days_until,
-                "Compliance_Check": "🔴 VERIFY PRESCRIPTION" if is_prescription else "🟢 OTC - Safe to Sell"
+                "Compliance_Check": "🔴 VERIFY PRESCRIPTION" if is_prescription else "🟢 OTC - Safe to Sell",
+                "Batch_Allocations": allocations,
             }
 
             return recommendation
@@ -139,11 +163,20 @@ class InventoryManager:
             return 0
             
         try:
-            # Sum quantity_remaining for this product
-            # Supabase doesn't have a direct SUM in simple client query easily without RPC, 
-            # so we fetch and sum in Python for MVP simplification.
-            response = db.table("batches").select("quantity_remaining").eq("product_id", product['id']).execute()
-            total = sum(item['quantity_remaining'] for item in response.data)
+            today = datetime.now().date()
+            # Sum quantity_remaining for non-expired batches of this product
+            response = db.table("batches")\
+                .select("quantity_remaining, expiry_date")\
+                .eq("product_id", product['id'])\
+                .gt("quantity_remaining", 0)\
+                .gte("expiry_date", today.isoformat())\
+                .execute()
+            total = sum(
+                item['quantity_remaining']
+                for item in (response.data or [])
+                if not item.get('expiry_date')
+                or datetime.strptime(item['expiry_date'][:10], "%Y-%m-%d").date() >= today
+            )
             return int(total)
         except Exception as e:
             print(f"Error getting stock: {e}")

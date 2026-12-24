@@ -78,13 +78,22 @@ class PharmaTrackApp:
         phone = input("Enter Customer UPI/Phone: ")
 
         # 5. RECORD THE TRANSACTION
-        self.pos.process_sale(
-            customer_phone=phone,
-            product_id=999,  # In a real app, we'd look up the ID. For demo, we skip.
-            batch_id=recommendation['Sell_From_Batch'],
-            qty=qty
-        )
-        print("✅ Receipt Generated & SMS Sent.")
+        allocations = recommendation.get('Batch_Allocations') or [
+            {"batch_code": recommendation['Sell_From_Batch'], "qty": qty}
+        ]
+        if len(allocations) > 1:
+            success, msg = self.pos.process_multi_batch_sale(phone, allocations)
+        else:
+            success, msg = self.pos.process_sale(
+                customer_phone=phone,
+                product_id=999,
+                batch_id=recommendation['Sell_From_Batch'],
+                qty=qty
+            )
+        if success:
+            print(f"✅ Receipt Generated & SMS Sent. ({msg})")
+        else:
+            print(f"❌ SALE FAILED: {msg}")
 
 
 if __name__ == "__main__":
