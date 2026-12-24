@@ -66,6 +66,16 @@ class POS_System:
         Records a sale in DB and updates inventory.
         Returns (success: bool, message: str).
         """
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
+            msg = f"Invalid quantity: {qty}. Must be a positive integer."
+            print(f"❌ Error: {msg}")
+            return False, msg
+
+        if not batch_id or not str(batch_id).strip():
+            msg = "Batch ID is required."
+            print(f"❌ Error: {msg}")
+            return False, msg
+
         try:
             # Try to find batch by internal code (use limit(1) to avoid PGRST116 if duplicates exist)
             batch_res = db.table("batches").select("id, product_id, quantity_remaining, expiry_date").eq("internal_batch_code", batch_id).limit(1).execute()
@@ -95,7 +105,21 @@ class POS_System:
             unit_price = self._get_unit_price(real_product_id)
             total_amount = round(unit_price * qty, 2)
 
-            # 2. Insert Transaction
+            # 2. Update Inventory first with optimistic concurrency guard
+            new_qty = current_qty - qty
+            update_res = (
+                db.table("batches")
+                .update({"quantity_remaining": new_qty})
+                .eq("id", batch_uuid)
+                .eq("quantity_remaining", current_qty)
+                .execute()
+            )
+            if not update_res.data:
+                msg = f"Stock for batch {batch_id} changed concurrently. Please retry."
+                print(f"❌ Error: {msg}")
+                return False, msg
+
+            # 3. Insert Transaction (rollback inventory update if insert fails)
             txn_data = {
                 "product_id": real_product_id,
                 "batch_id": batch_uuid,
@@ -106,11 +130,11 @@ class POS_System:
                 "unit_price": unit_price,
                 "total_amount": total_amount,
             }
-            db.table("transactions").insert(txn_data).execute()
-
-            # 3. Update Inventory (Decrement)
-            new_qty = current_qty - qty
-            db.table("batches").update({"quantity_remaining": new_qty}).eq("id", batch_uuid).execute()
+            try:
+                db.table("transactions").insert(txn_data).execute()
+            except Exception as insert_err:
+                db.table("batches").update({"quantity_remaining": current_qty}).eq("id", batch_uuid).execute()
+                raise insert_err
 
             msg = f"Sold {qty} of Batch {batch_id} to {customer_phone} (₹{total_amount:,.2f})"
             print(f"💰 SALE COMPLETE: {msg}")
@@ -177,13 +201,13 @@ class POS_System:
 
         try:
             # 1. Get Batch Info
-            batch_res = db.table("batches").select("id, expiry_date").eq("internal_batch_code", batch_code_checking).single().execute()
+            batch_res = db.table("batches").select("id, expiry_date").eq("internal_batch_code", batch_code_checking).limit(1).execute()
             if not batch_res.data:
                 print("❌ Error: Batch not found.")
                 return
 
-            batch_uuid = batch_res.data['id']
-            expiry_date = batch_res.data['expiry_date']
+            batch_uuid = batch_res.data[0]['id']
+            expiry_date = batch_res.data[0]['expiry_date']
 
             # 2. Find Customers
             # Select distinct customer_phone from transactions where batch_id = uuid
@@ -218,7 +242,7 @@ class POS_System:
             # count='exact', head=True -> performs a count query without fetching data
             res = db.table("transactions").select("*", count="exact", head=True).execute()
             return res.count
-        except:
+        except Exception:
             return 0
 
     def get_transactions_by_batch(self, batch_code):

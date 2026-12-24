@@ -33,7 +33,7 @@ class InventoryManager:
         try:
             response = db.table("products").select("name").eq("id", product_id).single().execute()
             return response.data['name'] if response.data else "Unknown Product"
-        except:
+        except Exception:
             return "Unknown Product"
 
     # ==========================================
@@ -198,7 +198,7 @@ class InventoryManager:
             if df.empty:
                 return pd.DataFrame(columns=["id", "name", "category", "base_price", "requires_prescription"])
             return df
-        except:
+        except Exception:
             import pandas as pd
             return pd.DataFrame(columns=["id", "name", "category", "base_price", "requires_prescription"]) # Empty
 
@@ -209,7 +209,7 @@ class InventoryManager:
         try:
             res = db.table("batches").select("id").eq("internal_batch_code", internal_batch_code).limit(1).execute()
             return len(res.data) > 0
-        except:
+        except Exception:
             return False
 
     @property
@@ -235,7 +235,7 @@ class InventoryManager:
             })
             df['Expiry_Date'] = pd.to_datetime(df['Expiry_Date'])
             return df
-        except:
+        except Exception:
             import pandas as pd
             return pd.DataFrame(columns=["Batch_ID", "Product_ID", "Qty", "Expiry_Date", "Mfg_Date"])
 
@@ -245,6 +245,18 @@ class InventoryManager:
         Auto-generates internal_batch_code: PRODUCT-YYYYMM-XXX
         """
         try:
+            if not supplier_batch or not str(supplier_batch).strip():
+                return "❌ Error: Supplier batch number is required."
+
+            qty_int = int(quantity)
+            if qty_int <= 0:
+                return "❌ Error: Quantity must be greater than 0."
+
+            exp_dt = datetime.strptime(str(expiry_date)[:10], "%Y-%m-%d").date()
+            mfg_dt = datetime.strptime(str(mfg_date)[:10], "%Y-%m-%d").date()
+            if exp_dt <= mfg_dt:
+                return "❌ Error: Expiry date must be after manufacturing date."
+
             # 1. Get Product ID
             product = self._get_product_by_search(product_name)
             if not product:
@@ -279,7 +291,7 @@ class InventoryManager:
                                 seq = int(seq_part)
                                 if seq > max_seq:
                                     max_seq = seq
-                    except:
+                    except Exception:
                         pass
             
             next_seq = max_seq + 1

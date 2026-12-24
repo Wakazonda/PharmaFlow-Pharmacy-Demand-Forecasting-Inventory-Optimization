@@ -52,7 +52,14 @@ class PharmaTrackApp:
 
         # 1. Input Product
         prod_name = input("Enter Medicine Name (e.g., Dolo 650): ")
-        qty = int(input("Enter Quantity: "))
+        try:
+            qty = int(input("Enter Quantity: "))
+            if qty <= 0:
+                print("❌ Quantity must be a positive integer.")
+                return
+        except ValueError:
+            print("❌ Invalid quantity. Please enter a whole number.")
+            return
 
         # 2. ASK THE BRAIN: Which batch should I sell? (FEFO Logic)
         print(f"🔍 Analyzing Inventory for best batch...")

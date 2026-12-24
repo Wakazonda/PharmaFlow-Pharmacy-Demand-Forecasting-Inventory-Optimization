@@ -188,13 +188,10 @@ class ForecastingEngine:
         current_history = monthly_sales.copy()
 
         for date in future_dates:
-            # Re-generate features with new history
-            temp_features = self.create_features(current_history)
-
             # Grab the last row (which represents the 'Next' unknown month)
             # We construct the feature vector manually to ensure shape is correct
             last_real_qty = current_history.iloc[-1]['Qty_Sold']
-            qty_12_months_ago = current_history.iloc[-12]['Qty_Sold'] if len(current_history) > 12 else 0
+            qty_12_months_ago = current_history.iloc[-12]['Qty_Sold'] if len(current_history) >= 12 else 0
 
             # Create a single row DataFrame for prediction
             next_input = pd.DataFrame([{

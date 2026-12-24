@@ -260,6 +260,111 @@ class TestPharmaFlowFixes(unittest.TestCase):
         # With random data on a 20% holdout, accuracy should not be near-100% overfitted
         self.assertLess(acc, 95.0)
 
+    def test_invalid_quantities_rejected_in_pos_and_add_batch(self):
+        import inventory_manager
+        import pos_system
+
+        with patch.object(inventory_manager, "db", self.fake_db), patch.object(pos_system, "db", self.fake_db):
+            pos = pos_system.POS_System()
+            for bad_qty in (0, -3, True, "5"):
+                ok, _ = pos.process_sale("9876543210", "prod-1", "DOLO-SOON-002", bad_qty)
+                self.assertFalse(ok)
+            self.assertEqual(self.tables["batches"][1]["quantity_remaining"], 4)
+
+            im = inventory_manager.InventoryManager()
+            res_zero = im.add_batch("Dolo 650", "SUP-1", self.in_30_days, 0, self.yesterday)
+            self.assertIn("Error", res_zero)
+            res_bad_dates = im.add_batch("Dolo 650", "SUP-1", self.yesterday, 10, self.in_5_days)
+            self.assertIn("Error", res_bad_dates)
+
+    def test_transaction_insert_failure_rolls_back_batch_quantity(self):
+        import pos_system
+
+        original_table = self.fake_db.table
+
+        class FailingInsertDB:
+            def table(self, name):
+                q = original_table(name)
+                if name == "transactions":
+                    orig_exec = q.execute
+
+                    def fail_on_insert():
+                        if q._insert_data is not None:
+                            raise RuntimeError("Simulated DB insert failure")
+                        return orig_exec()
+
+                    q.execute = fail_on_insert
+                return q
+
+        with patch.object(pos_system, "db", FailingInsertDB()):
+            pos = pos_system.POS_System()
+            ok, msg = pos.process_sale("9876543210", "prod-1", "DOLO-SOON-002", 2)
+            self.assertFalse(ok)
+            self.assertIn("Simulated DB insert failure", msg)
+            # Inventory must be rolled back to 4
+            self.assertEqual(self.tables["batches"][1]["quantity_remaining"], 4)
+
+    def test_send_expiry_reminders_handles_duplicate_batch_codes(self):
+        import pos_system
+
+        self.tables["batches"].append(
+            {
+                "id": "b-soon-dup",
+                "product_id": "prod-1",
+                "internal_batch_code": "DOLO-SOON-002",
+                "expiry_date": self.in_5_days,
+                "quantity_remaining": 2,
+            }
+        )
+        with patch.object(pos_system, "db", self.fake_db):
+            pos = pos_system.POS_System()
+            # Should not raise PGRST116 / single() error
+            pos.send_expiry_reminders("DOLO-SOON-002")
+
+    def test_forecasting_edge_cases(self):
+        import forecasting_engine
+
+        fe = forecasting_engine.ForecastingEngine.__new__(forecasting_engine.ForecastingEngine)
+        fe.df = pd.DataFrame()
+        df_res, msg, acc = fe.predict_demand("Dolo 650 (Paracetamol)")
+        self.assertIsNone(df_res)
+        self.assertEqual(acc, 0)
+
+        # Insufficient history (< 15 months)
+        dates_short = pd.date_range("2025-01-01", periods=10, freq="MS", tz="UTC")
+        fe.df = pd.DataFrame(
+            {"Date": dates_short, "Qty_Sold": [10] * 10, "Product_Name": ["Dolo 650 (Paracetamol)"] * 10}
+        )
+        df_short, msg_short, acc_short = fe.predict_demand("Dolo 650 (Paracetamol)")
+        self.assertIsNone(df_short)
+        self.assertIn("15 months", msg_short)
+        self.assertEqual(acc_short, 0)
+
+    def test_csv_formula_injection_sanitization(self):
+        import importlib.util
+
+        # Test the sanitization logic directly without executing top-level Streamlit UI
+        with open(os.path.join(ROOT_DIR, "dashboard.py"), "r", encoding="utf-8") as f:
+            source = f.read()
+        start = source.index("def sanitize_csv_df(")
+        end = source.index("# --- CONFIGURATION & STYLING ---")
+        ns = {}
+        exec(source[start:end], ns)
+        sanitize_csv_df = ns["sanitize_csv_df"]
+
+        df = pd.DataFrame(
+            {
+                "Product": ["=CMD|'/C calc'!A0", "+1234", "-alert", "@SUM(1,1)", "Dolo 650"],
+                "Qty": [1, 2, 3, 4, 5],
+            }
+        )
+        clean = sanitize_csv_df(df)
+        self.assertEqual(clean["Product"].iloc[0], "'=CMD|'/C calc'!A0")
+        self.assertEqual(clean["Product"].iloc[1], "'+1234")
+        self.assertEqual(clean["Product"].iloc[2], "'-alert")
+        self.assertEqual(clean["Product"].iloc[3], "'@SUM(1,1)")
+        self.assertEqual(clean["Product"].iloc[4], "Dolo 650")
+
 
 if __name__ == "__main__":
     unittest.main()

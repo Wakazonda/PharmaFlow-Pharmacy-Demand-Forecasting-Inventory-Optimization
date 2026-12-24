@@ -24,6 +24,17 @@ def load_engines():
 
 inventory_engine, pos_engine, forecasting_engine = load_engines()
 
+
+def sanitize_csv_df(df):
+    """Prevent CSV formula injection when exporting DataFrames to Excel/Sheets."""
+    safe_df = df.copy()
+    formula_prefixes = ("=", "+", "-", "@", "\t", "\r")
+    for col in safe_df.select_dtypes(include=["object", "string"]).columns:
+        safe_df[col] = safe_df[col].apply(
+            lambda v: f"'{v}" if isinstance(v, str) and v.startswith(formula_prefixes) else v
+        )
+    return safe_df
+
 # --- CONFIGURATION & STYLING ---
 st.set_page_config(page_title="PharmaTrack ERP", layout="wide")
 
@@ -98,8 +109,15 @@ elif page == "Pharmacist POS":
     with col1:
         # 1. Select Product
         product_list = inventory_engine.products_df['name'].tolist()
+        if not product_list:
+            st.warning("No products available in catalog.")
+            st.stop()
         selected_product = st.selectbox("Search Medicine:", product_list)
         
+        # Clear stale recommendation if user switches selected medicine
+        if 'recommendation' in st.session_state and st.session_state.get('prod_name') != selected_product:
+            del st.session_state['recommendation']
+
         # Get Real-Time Stock
         current_stock = inventory_engine.get_total_stock(selected_product)
         
@@ -222,7 +240,7 @@ elif page == "All Transactions":
         
         st.download_button(
             "Download Transactions (CSV)",
-            df_transactions.to_csv(index=False),
+            sanitize_csv_df(df_transactions).to_csv(index=False),
             "transactions.csv"
         )
 
@@ -307,7 +325,7 @@ elif page == "Expiry Manager":
         st.markdown("</div>", unsafe_allow_html=True)
 
     # Logic preparation
-    today = datetime.now()
+    today = pd.Timestamp(datetime.now().date())
     # Prepare Full Data
     # 1. Get raw inventory
     raw_inv = inventory_engine.inventory_df
@@ -400,7 +418,7 @@ elif page == "Expiry Manager":
     if not risk_df.empty:
         st.download_button(
             "Download Risk Report (CSV)",
-            risk_df.to_csv(index=False),
+            sanitize_csv_df(risk_df).to_csv(index=False),
             "expiry_risk_report.csv"
         )
 
@@ -570,6 +588,14 @@ elif page == "Demand Forecasting":
             if not products_to_forecast:
                 st.warning("No sales data found to generate forecast.")
             else:
+                # Fetch products and non-expired active inventory once before looping
+                all_products_df = inventory_engine.products_df
+                all_inventory_df = inventory_engine.inventory_df
+                today_ts = pd.Timestamp(datetime.now().date())
+                active_valid_inv = all_inventory_df[
+                    (all_inventory_df['Qty'] > 0) & (all_inventory_df['Expiry_Date'] >= today_ts)
+                ]
+
                 # Loop through each product
                 for product_name in products_to_forecast:
                     # Get Forecast
@@ -597,14 +623,14 @@ elif page == "Demand Forecasting":
                             total_predicted_qty = 0
                         horizon_label = f"{target_month_str} Only"
                     
-                    # Get Current Stock
-                    prod_row = inventory_engine.products_df[inventory_engine.products_df['name'] == product_name]
+                    # Get Current Non-Expired Stock
+                    prod_row = all_products_df[all_products_df['name'] == product_name]
                     
                     if prod_row.empty:
                         continue 
                         
                     p_id = prod_row.iloc[0]['id']
-                    current_stock = inventory_engine.inventory_df[inventory_engine.inventory_df['Product_ID'] == p_id]['Qty'].sum()
+                    current_stock = int(active_valid_inv[active_valid_inv['Product_ID'] == p_id]['Qty'].sum())
 
                     # Calculate Status (vs Total Predicted for Period)
                     deficit = current_stock - total_predicted_qty
@@ -676,7 +702,7 @@ elif page == "Demand Forecasting":
             st.dataframe(filtered_df, width='stretch')
             
             # Download
-            csv = filtered_df.to_csv(index=False).encode('utf-8')
+            csv = sanitize_csv_df(filtered_df).to_csv(index=False).encode('utf-8')
             st.download_button(
                 "Download Forecast Report",
                 csv,
